@@ -5,8 +5,8 @@ authors = []
 telemetry = true
 cache_dir = '.\.cache'
 requirements = []
-[contracts.stablecoin]
-path = 'contracts/stablecoin.clar'
+[contracts.escrow]
+path = 'contracts/escrow.clar'
 clarity_version = 3
 epoch = 'latest'
 [repl.analysis]
