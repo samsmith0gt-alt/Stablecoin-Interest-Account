@@ -22,6 +22,7 @@
 (define-constant err-invalid-milestone-count (err u110))
 (define-constant err-milestone-already-completed (err u111))
 (define-constant err-not-milestone-escrow (err u112))
+(define-constant err-arbiter-already-exists (err u113))
 (define-constant max-milestones u20)
 (define-data-var last-escrow-id uint u0)
 (define-map escrows
@@ -64,6 +65,13 @@
         total-milestones: uint,
         completed-count: uint,
         released-amount: uint,
+    }
+)
+(define-map arbiter-change-votes
+    uint
+    {
+        buyer-nominee: (optional principal),
+        seller-nominee: (optional principal),
     }
 )
 (define-private (is-valid-principal (p principal))
@@ -517,5 +525,81 @@
             (merge escrow { balance: (- (get balance escrow) (get amount milestone)) })
         )
         (ok true)
+    )
+)
+
+(define-public (nominate-new-arbiter
+        (escrow-id uint)
+        (new-arbiter principal)
+    )
+    (let (
+            (escrow (unwrap! (map-get? escrows escrow-id) err-escrow-not-found))
+            (caller tx-sender)
+            (current-votes (default-to {
+                buyer-nominee: none,
+                seller-nominee: none,
+            }
+                (map-get? arbiter-change-votes escrow-id)
+            ))
+            (is-buyer (is-eq caller (get buyer escrow)))
+            (is-seller (is-eq caller (get seller escrow)))
+        )
+        ;; Authorization: Must be buyer or seller
+        (asserts! (or is-buyer is-seller) err-not-authorized)
+
+        ;; Validation: Escrow must not be completed/refunded
+        (asserts!
+            (or
+                (is-eq (get status escrow) status-active)
+                (is-eq (get status escrow) status-disputed)
+            )
+            err-invalid-state
+        )
+
+        ;; Validation: New arbiter cannot be existing party
+        (asserts!
+            (and
+                (not (is-eq new-arbiter (get buyer escrow)))
+                (not (is-eq new-arbiter (get seller escrow)))
+                (not (is-eq new-arbiter (get arbiter escrow)))
+            )
+            err-arbiter-already-exists
+        )
+
+        ;; Update votes
+        (let ((updated-votes (merge current-votes {
+                buyer-nominee: (if is-buyer
+                    (some new-arbiter)
+                    (get buyer-nominee current-votes)
+                ),
+                seller-nominee: (if is-seller
+                    (some new-arbiter)
+                    (get seller-nominee current-votes)
+                ),
+            })))
+            (map-set arbiter-change-votes escrow-id updated-votes)
+
+            ;; Check for consensus
+            (match (get buyer-nominee updated-votes)
+                buyer-candidate
+                (match (get seller-nominee updated-votes)
+                    seller-candidate
+                    (if (is-eq buyer-candidate seller-candidate)
+                        (begin
+                            ;; Consensus reached: Update arbiter
+                            (map-set escrows escrow-id
+                                (merge escrow { arbiter: buyer-candidate })
+                            )
+                            ;; Clear votes
+                            (map-delete arbiter-change-votes escrow-id)
+                            (ok true)
+                        )
+                        (ok true) ;; Vote recorded, no consensus yet
+                    )
+                    (ok true) ;; Seller hasn't voted yet
+                )
+                (ok true) ;; Buyer hasn't voted yet
+            )
+        )
     )
 )
